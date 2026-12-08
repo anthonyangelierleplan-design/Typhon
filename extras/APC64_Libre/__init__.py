@@ -301,6 +301,13 @@ class APC64Libre(_OfficialAPC64):
         strip.connect_to = connect_to
         strip.release_parameter = release_parameter
 
+        # le script officiel éteint la LED d'un strip qui n'est branché sur rien : pour un volume plafonné, on la garde allumée
+        original_style = getattr(strip, "_send_led_style_value", None)
+        if original_style is not None:
+            def send_led_style_value(value):
+                original_style(1 if liveobj_valid(self._capped[i]) else value)
+            strip._send_led_style_value = send_led_style_value
+
     @listens_group("value")
     def _on_strip_value(self, value, element):
         i = _index_of(self.elements.touch_strips_raw, element)
@@ -323,23 +330,30 @@ class APC64Libre(_OfficialAPC64):
         parameter.value = max(parameter.min, min(min(parameter.max, ZERO_DB), target))
 
     def _refresh_capped_leds(self):
+        self._led_tick = (getattr(self, "_led_tick", 0) + 1) % 20
         for i, strip in enumerate(self.elements.touch_strips_raw):
             if i >= STRIPS:
                 break
             parameter = self._capped[i]
             if not liveobj_valid(parameter):
                 continue
-            top = _strip_max(strip)
+            top = int(_strip_max(strip))
             led = int(round(max(0.0, min(1.0, parameter.value / ZERO_DB)) * top))
             first = self._capped_led[i] < 0
-            if not first and led == self._capped_led[i]:
+            # style et couleur renvoyés aussi toutes les secondes : le script officiel peut les éteindre en passant
+            if not first and led == self._capped_led[i] and self._led_tick != 0:
                 continue
             try:
                 ch = strip.message_channel()
-                if first:
-                    strip.send_midi((0xB0 | ch, 104, 1))   # style : barre normale
+                if first or self._led_tick == 0:
+                    strip.send_midi((0xB0 | ch, 104, 1))   # style : barre
                     strip.send_midi((0xB0 | ch, 112, _track_colour(parameter)))
-                strip.send_value(led, force=True)
+                if top > 127:
+                    strip.send_midi((0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
+                else:
+                    strip.send_value(led, force=True)
+                if first:
+                    self._log("APC64 Libre : LED strip {} canal {} max {} couleur {} position {}".format(i + 1, ch, top, _track_colour(parameter), led))
             except Exception as e:
                 self._log("APC64 Libre : LED strip {} : {}".format(i + 1, e))
             self._capped_led[i] = led
