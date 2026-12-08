@@ -20,6 +20,7 @@ DATA_KEY = "apc64_libre_strips"
 # Mets False pour retrouver la course d'origine jusqu'à +6 dB.
 VOLUME_CAP = True
 ZERO_DB = 0.85   # position du 0 dB sur un fader de volume d'Ableton
+STRIP_COLOUR = 3   # couleur des LED des strips de volume plafonnés (palette APC64 : 3 = blanc, 21 = vert, 45 = bleu)
 
 
 def get_capabilities():
@@ -302,7 +303,7 @@ class APC64Libre(_OfficialAPC64):
         top = _strip_top(element, value)
         target = max(0.0, min(1.0, value / top)) * ZERO_DB
         parameter.value = max(parameter.min, min(parameter.max, target))
-        self._capped_led[i] = int(round(value))
+        self._capped_led[i] = max(0, self._capped_led[i])   # la LED est rafraîchie par _refresh_capped_leds
 
     def _refresh_capped_leds(self):
         # retour visuel : la LED du strip suit le volume (pleine à 0 dB)
@@ -312,13 +313,17 @@ class APC64Libre(_OfficialAPC64):
             parameter = self._capped[i]
             if not liveobj_valid(parameter):
                 continue
-            led = int(round(min(1.0, parameter.value / ZERO_DB) * _strip_top(strip, 0)))
-            if led != self._capped_led[i]:
-                self._capped_led[i] = led
+            # en mode DAW, la LED d'un strip = couleur (CC 0x70 + n) + position (pitch bend 14 bits, canal n)
+            led = int(round(max(0.0, min(1.0, parameter.value / ZERO_DB)) * 16383))
+            if self._capped_led[i] < 0 or abs(led - self._capped_led[i]) > 64:
                 try:
-                    strip.send_value(led, force=True)
-                except Exception:
-                    pass
+                    send = getattr(self, "_send_midi", None) or strip.send_midi
+                    if self._capped_led[i] < 0:
+                        send((0xB0, 0x70 + i, STRIP_COLOUR))
+                    send((0xE0 | i, led & 0x7F, (led >> 7) & 0x7F))
+                except Exception as e:
+                    self._log("APC64 Libre : LED strip {} : {}".format(i + 1, e))
+                self._capped_led[i] = led
 
     def _log(self, text):
         # journal d'Ableton (Log.txt) ; le framework v3 n'a plus log_message
