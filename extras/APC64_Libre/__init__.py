@@ -268,7 +268,7 @@ class APC64Libre(_OfficialAPC64):
     # Quand le script officiel branche un strip sur un volume, on le débranche et on pilote nous-mêmes :
     # strip en bas = -inf, strip en haut = 0 dB (même courbe qu'Ableton, sans les 6 dB du haut).
     # Les LED sont redessinées comme le fait le script officiel (touch_strip.py) :
-    #   style CC 104 et couleur CC 112 sur le canal du strip, position = valeur du strip.
+    #   style CC 104 + n° et couleur CC 112 + n° (canal 1), position = pitch bend sur le canal du strip.
     def _setup_volume_cap(self):
         self._capped = [None] * STRIPS
         self._capped_led = [-1] * STRIPS
@@ -344,8 +344,8 @@ class APC64Libre(_OfficialAPC64):
         try:
             ch = strip.message_channel()
             if first or style:
-                strip.send_midi((0xB0 | ch, 104, 1))   # style : barre
-                strip.send_midi((0xB0 | ch, 112, _track_colour(parameter)))
+                strip.send_midi((0xB0, 104 + ch, 1))   # style : barre (CC 104 + n° du strip, canal 1)
+                strip.send_midi((0xB0, 112 + ch, _track_colour(parameter)))   # couleur (CC 112 + n°)
             if top > 127:
                 led = max(0, min(16383, led))
                 strip.send_midi((0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
@@ -429,7 +429,7 @@ class APC64Libre(_OfficialAPC64):
             else:
                 strip.release_parameter()
                 try:
-                    strip.send_midi((0xB0 | strip.message_channel(), 104, 0))   # LED éteinte : strip libre
+                    strip.send_midi((0xB0, 104 + strip.message_channel(), 0))   # LED éteinte : strip libre
                 except Exception:
                     pass
                 if entry:

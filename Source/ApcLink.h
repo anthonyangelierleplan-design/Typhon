@@ -173,10 +173,10 @@ namespace typhon { namespace apc {
             }
             for (int i = 0; i < 8; ++i)
             {
-                // comme le script officiel d'Ableton (touch_strip.py) : style CC 104 et couleur CC 112, sur le canal du strip
+                // comme le script officiel d'Ableton (touch_strip.py) : style CC 104 + n° et couleur CC 112 + n°, canal 1
                 // style : 0 éteint, 1 barre, 3 bipolaire (départ au centre : le pitch)
-                if (force) raw ((uint8_t) (0xB0 | i), 104, (uint8_t) (i == 6 ? 3 : 1));
-                if (force || f.stripC[i] != sent.stripC[i]) raw ((uint8_t) (0xB0 | i), 112, f.stripC[i]);
+                if (force) raw (0xB0, (uint8_t) (0x68 + i), (uint8_t) (i == 6 ? 3 : 1));
+                if (force || f.stripC[i] != sent.stripC[i]) raw (0xB0, (uint8_t) (0x70 + i), f.stripC[i]);
                 if (force || std::abs ((int) f.stripPos[i] - (int) sent.stripPos[i]) > 96)
                     raw ((uint8_t) (0xE0 | i), (uint8_t) (f.stripPos[i] & 0x7F), (uint8_t) (f.stripPos[i] >> 7));
                 else const_cast<Frame&> (f).stripPos[i] = sent.stripPos[i];
