@@ -328,35 +328,38 @@ class APC64Libre(_OfficialAPC64):
             self._fine_last[i] = None
             target = max(0.0, min(1.0, value / _strip_max(element))) * ZERO_DB
         parameter.value = max(parameter.min, min(min(parameter.max, ZERO_DB), target))
+        self._send_capped_led(i, element)
+
+    def _send_capped_led(self, i, strip, style=False):
+        parameter = self._capped[i]
+        if not liveobj_valid(parameter):
+            return
+        top = int(_strip_max(strip))
+        led = int(round(max(0.0, min(1.0, parameter.value / ZERO_DB)) * top))
+        first = self._capped_led[i] < 0
+        if not (first or style) and led == self._capped_led[i]:
+            return
+        try:
+            ch = strip.message_channel()
+            if first or style:
+                strip.send_midi((0xB0 | ch, 104, 1))   # style : barre
+                strip.send_midi((0xB0 | ch, 112, _track_colour(parameter)))
+            if top > 127:
+                strip.send_midi((0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
+            else:
+                strip.send_value(led, force=True)
+            if first:
+                self._log("APC64 Libre : LED strip {} canal {} max {} couleur {} position {}".format(i + 1, ch, top, _track_colour(parameter), led))
+        except Exception as e:
+            self._log("APC64 Libre : LED strip {} : {}".format(i + 1, e))
+        self._capped_led[i] = led
 
     def _refresh_capped_leds(self):
-        self._led_tick = (getattr(self, "_led_tick", 0) + 1) % 20
+        # suit le volume bougé à la souris ; style et couleur renvoyés toutes les 2 s (le script officiel peut les éteindre)
+        self._led_tick = (getattr(self, "_led_tick", 0) + 1) % 40
         for i, strip in enumerate(self.elements.touch_strips_raw):
-            if i >= STRIPS:
-                break
-            parameter = self._capped[i]
-            if not liveobj_valid(parameter):
-                continue
-            top = int(_strip_max(strip))
-            led = int(round(max(0.0, min(1.0, parameter.value / ZERO_DB)) * top))
-            first = self._capped_led[i] < 0
-            # style et couleur renvoyés aussi toutes les secondes : le script officiel peut les éteindre en passant
-            if not first and led == self._capped_led[i] and self._led_tick != 0:
-                continue
-            try:
-                ch = strip.message_channel()
-                if first or self._led_tick == 0:
-                    strip.send_midi((0xB0 | ch, 104, 1))   # style : barre
-                    strip.send_midi((0xB0 | ch, 112, _track_colour(parameter)))
-                if top > 127:
-                    strip.send_midi((0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
-                else:
-                    strip.send_value(led, force=True)
-                if first:
-                    self._log("APC64 Libre : LED strip {} canal {} max {} couleur {} position {}".format(i + 1, ch, top, _track_colour(parameter), led))
-            except Exception as e:
-                self._log("APC64 Libre : LED strip {} : {}".format(i + 1, e))
-            self._capped_led[i] = led
+            if i < STRIPS:
+                self._send_capped_led(i, strip, style=self._led_tick == 0)
 
     def _log(self, text):
         # journal d'Ableton (Log.txt) ; le framework v3 n'a plus log_message
