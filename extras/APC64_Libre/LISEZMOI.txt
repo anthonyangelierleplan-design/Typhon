@@ -18,6 +18,12 @@ Utilisation
   « Configure » ou flèche de dépliage), pas dans la fenêtre du plugin — Ableton ne « sélectionne »
   que les réglages qu'il affiche lui-même. Le plus simple : un Rack et ses 8 macros.
 - Libérer un strip : maintiens CLEAR et touche le strip.
+- Voir les assignations : en mode USER, appuie sur SHIFT. La barre d'état d'Ableton (en bas)
+  affiche « 1:Send A  3:Cutoff ... ». Elles n'apparaissent PAS dans la liste Ctrl+M d'Ableton :
+  c'est le script qui les fait, pas Ableton (comme le mode User de l'APC40).
+- Chaque strip retient la piste, l'appareil et le réglage par leur NOM : ajouter ou déplacer des
+  pistes ne le fait plus glisser sur un autre plugin. Si tu renommes la piste ou l'appareil, le
+  strip devient « introuvable » et reste libre : réassigne-le.
 - En Device / Volume / Pan / Sends / Channel, les strips font leur travail normal ;
   rappuie sur OFF et tes assignations reviennent.
 - Les assignations sont enregistrées avec le projet Live (pistes, retours, master,

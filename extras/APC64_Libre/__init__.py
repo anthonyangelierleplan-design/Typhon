@@ -126,6 +126,93 @@ def parameter_from_path(song, path):
     return None
 
 
+# --- assignation robuste : chemin + noms (piste, appareil, réglage) -----------------------------
+# Les chemins seuls (piste 3, appareil 0, réglage 5) glissent dès qu'on ajoute une piste ou un
+# appareil avant : le strip se retrouve sur le réglage d'un autre plugin. On garde donc aussi les noms
+# et on ne branche le strip que si le réglage trouvé porte toujours ces noms.
+def _owner_track(parameter):
+    node = parameter.canonical_parent
+    while node is not None and not isinstance(node, Live.Track.Track):
+        node = getattr(node, "canonical_parent", None)
+    return node
+
+
+def _owner_device_name(parameter):
+    owner = parameter.canonical_parent
+    if isinstance(owner, Live.MixerDevice.MixerDevice):
+        return "mixer"
+    return getattr(owner, "name", "")
+
+
+def make_entry(song, parameter):
+    path = parameter_path(song, parameter)
+    if path is None:
+        return None
+    track = _owner_track(parameter)
+    return {"path": path, "track": track.name if track is not None else "",
+            "device": _owner_device_name(parameter), "param": parameter.name}
+
+
+def _entry_path(entry):
+    return entry.get("path") if isinstance(entry, dict) else entry
+
+
+def _matches(entry, parameter):
+    if not isinstance(entry, dict):
+        return True   # ancienne assignation (chemin seul)
+    track = _owner_track(parameter)
+    return (parameter.name == entry.get("param") and _owner_device_name(parameter) == entry.get("device")
+            and (track.name if track is not None else "") == entry.get("track"))
+
+
+def _all_tracks(song):
+    return list(song.tracks) + list(song.return_tracks) + [song.master_track]
+
+
+def _device_params(container):
+    """tous les réglages des appareils d'une piste, racks compris"""
+    for device in container.devices:
+        for p in device.parameters:
+            yield p
+        for chain in getattr(device, "chains", []) or []:
+            for p in _device_params(chain):
+                yield p
+
+
+def resolve_entry(song, entry):
+    if not entry:
+        return None
+    parameter = parameter_from_path(song, _entry_path(entry))
+    if liveobj_valid(parameter) and _matches(entry, parameter):
+        return parameter
+    if not isinstance(entry, dict):
+        return None
+    # la piste ou l'appareil a bougé : on le retrouve par son nom
+    for track in _all_tracks(song):
+        if track.name != entry.get("track"):
+            continue
+        if entry.get("device") == "mixer":
+            path = _entry_path(entry)
+            m = track.mixer_device
+            if "volume" in path:
+                return m.volume
+            if "pan" in path:
+                return m.panning
+            k = path[-1] if path and isinstance(path[-1], int) else -1
+            return m.sends[k] if 0 <= k < len(m.sends) else None
+        for p in _device_params(track):
+            if _matches(entry, p):
+                return p
+    return None   # introuvable : le strip reste libre plutôt que de piloter autre chose
+
+
+def entry_label(entry):
+    if isinstance(entry, dict):
+        dev = entry.get("device")
+        return "{} ({}{})".format(entry.get("param"), entry.get("track"), "" if dev == "mixer" else " / " + dev)
+    return "ancienne assignation"
+
+
 class APC64Libre(_OfficialAPC64):
     _user_paths = None
     _shift_held = False
@@ -159,8 +246,28 @@ class APC64Libre(_OfficialAPC64):
         self._on_clear.subject = self.elements.clear_button
         self._on_strip_touched.replace_subjects(self.elements.touch_elements_raw)
         self._on_selected_parameter.subject = self.song.view
+        # pistes ajoutées / déplacées / renommées : on rebranche les strips sur les bons réglages
+        self._on_tracks_changed.subject = self.song
+        self._on_return_tracks_changed.subject = self.song
+        self._on_selected_track_changed.subject = self.song.view
         self._on_strip_mode_changed(modes.selected_mode)
         self._log("APC64 Libre : pret ({} strips assignes)".format(sum(1 for p in self._user_paths if p)))
+
+    @listens("tracks")
+    def _on_tracks_changed(self):
+        self._reconnect_later()
+
+    @listens("return_tracks")
+    def _on_return_tracks_changed(self):
+        self._reconnect_later()
+
+    @listens("selected_track")
+    def _on_selected_track_changed(self):
+        self._reconnect_later()
+
+    def _reconnect_later(self):
+        if self._user_paths and self._user_mode():
+            self._tasks.add(task.sequence(task.wait(0.05), task.run(lambda: self._connect_user_strips(quiet=True))))
 
     # --- état des modes ---------------------------------------------------------------------
     def _user_mode(self):
@@ -172,27 +279,33 @@ class APC64Libre(_OfficialAPC64):
             # après que le mode précédent a rendu les strips
             self._tasks.add(task.sequence(task.wait(0.05), task.run(self._connect_user_strips)))
 
-    def _connect_user_strips(self):
+    def _connect_user_strips(self, quiet=False):
         if not self._user_paths or not self._user_mode():
             return
         song = self.song
-        names = []
+        parts = []
         for i, strip in enumerate(self.elements.touch_strips_raw):
-            path = self._user_paths[i]
-            parameter = parameter_from_path(song, path) if path else None
+            entry = self._user_paths[i]
+            parameter = resolve_entry(song, entry) if entry else None
             if liveobj_valid(parameter):
                 strip.connect_to(parameter)
-                names.append(parameter.name)
+                parts.append("{}:{}".format(i + 1, parameter.name))
             else:
                 strip.release_parameter()
                 strip.send_midi((0xB0, 104 + i, 0))   # LED éteinte : strip libre
-        assigned = sum(1 for p in self._user_paths if p)
-        self.show_message("APC64 Libre : mode USER ({} strip(s) assigné(s)) — clique un réglage puis touche un strip".format(assigned))
+                if entry:
+                    parts.append("{}:introuvable".format(i + 1))
+                    self._log("APC64 Libre : strip {} introuvable : {}".format(i + 1, entry_label(entry)))
+        if not quiet:
+            # les assignations du script n'apparaissent pas dans la liste MIDI d'Ableton : on les affiche ici
+            self.show_message("APC64 Libre USER  " + ("  ".join(parts) if parts else "aucun strip assigné : clique un réglage puis touche un strip"))
 
     # --- assigner / désassigner -------------------------------------------------------------------
     @listens("value")
     def _on_shift(self, value):
         self._shift_held = value != 0
+        if self._shift_held and self._user_paths and self._user_mode():
+            self._connect_user_strips()   # SHIFT en mode USER : rappel des assignations dans la barre d'état
 
     @listens("value")
     def _on_clear(self, value):
@@ -229,13 +342,14 @@ class APC64Libre(_OfficialAPC64):
             self.show_message("APC64 Libre : strip {} libéré".format(i + 1))
         else:
             parameter = self.song.view.selected_parameter
-            path = parameter_path(self.song, parameter) if liveobj_valid(parameter) else None
+            path = make_entry(self.song, parameter) if liveobj_valid(parameter) else None
             if path is None:
                 self.show_message("APC64 Libre : clique d'abord un réglage dans Ableton (bouton d'un appareil Live, volume, pan ou envoi)")
                 self._log("APC64 Libre : aucun reglage selectionne")
                 return
             self._user_paths[i] = path
-            self.show_message("APC64 Libre : strip {} = {}".format(i + 1, parameter.name))
+            self.show_message("APC64 Libre : strip {} = {}".format(i + 1, entry_label(path)))
+            self._log("APC64 Libre : strip {} = {}".format(i + 1, entry_label(path)))
         self._save_assignments()
         self._connect_user_strips()
 
@@ -250,6 +364,7 @@ class APC64Libre(_OfficialAPC64):
         try:
             data = self.song.get_data(DATA_KEY, None)
             if data and len(data) == STRIPS:
-                self._user_paths = [list(p) if p else None for p in data]
+                # les anciennes assignations (chemin seul) glissaient d'un réglage à l'autre : on les oublie
+                self._user_paths = [dict(p) if isinstance(p, dict) else None for p in data]
         except Exception:
             pass
