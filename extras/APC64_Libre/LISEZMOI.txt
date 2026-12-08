@@ -30,8 +30,8 @@ Utilisation
   appareils, racks, volume / pan / envois).
 
 Volume plafonné à 0 dB
-- Un strip ne monte plus un volume au-dessus de 0 dB : le haut de sa course (environ 15 %)
-  reste bloqué à 0 dB. Les LED et le reste du script officiel sont intacts.
+- Partout où un strip règle un volume (mode Volume, Channel, assignation USER), toute la course
+  du strip va de -inf à 0 dB : rien ne dépasse. La LED suit le volume, à la couleur de la piste.
   À la souris, tu peux toujours monter jusqu'à +6 dB.
 - Pour revenir à +6 dB : ouvre __init__.py avec le Bloc-notes, remplace
   VOLUME_CAP = True  par  VOLUME_CAP = False, enregistre, relance Ableton.

@@ -16,7 +16,7 @@ from APC64 import APC64 as _OfficialAPC64, get_capabilities as _official_capabil
 
 STRIPS = 8
 DATA_KEY = "apc64_libre_strips"
-# Volume plafonné : un strip ne monte plus un volume au-dessus de 0 dB (le haut du strip reste à 0 dB).
+# Volume plafonné : strip en haut = 0 dB au lieu de +6 dB (mode Volume, Channel, assignation USER).
 # Mets False pour retrouver la course d'origine jusqu'à +6 dB.
 VOLUME_CAP = True
 ZERO_DB = 0.85   # position du 0 dB sur un fader de volume d'Ableton
@@ -148,6 +148,26 @@ def _owner_device_name(parameter):
     return getattr(owner, "name", "")
 
 
+def _strip_max(element):
+    top = getattr(element, "_max_value", None)
+    if top is None:
+        top = getattr(element, "max_value", None)
+        top = top() if callable(top) else top
+    try:
+        top = float(top)
+    except Exception:
+        top = 0.0
+    return top if top > 0 else 16383.0
+
+
+def _track_colour(parameter):
+    try:
+        from APC64.colors import make_color_for_liveobj
+        return make_color_for_liveobj(_owner_track(parameter)).midi_value
+    except Exception:
+        return 3   # blanc
+
+
 def _is_volume(parameter):
     owner = parameter.canonical_parent
     return isinstance(owner, Live.MixerDevice.MixerDevice) and parameter == owner.volume
@@ -243,46 +263,75 @@ class APC64Libre(_OfficialAPC64):
             self.show_message("APC64 Libre : mode USER indisponible (voir Log.txt)")
 
     # --- volume plafonné à 0 dB ------------------------------------------------------------------
-    # Le script officiel garde la main sur les strips (LED d'origine). Quand un strip touché pousse un
-    # volume au-dessus de 0 dB, on le ramène à 0 dB. Le volume à la souris n'est pas limité.
+    # Quand le script officiel branche un strip sur un volume, on le débranche et on pilote nous-mêmes :
+    # strip en bas = -inf, strip en haut = 0 dB (même courbe qu'Ableton, sans les 6 dB du haut).
+    # Les LED sont redessinées comme le fait le script officiel (touch_strip.py) :
+    #   style CC 104 et couleur CC 112 sur le canal du strip, position = valeur du strip.
     def _setup_volume_cap(self):
-        self._touched = set()
-        self._clamp_pending = set()
+        self._capped = [None] * STRIPS
+        self._capped_led = [-1] * STRIPS
         if not VOLUME_CAP:
             return
-        self._on_strip_touch_cap.replace_subjects(self.elements.touch_elements_raw)
-        self._watch_volumes()
+        for i, strip in enumerate(self.elements.touch_strips_raw):
+            if i >= STRIPS:
+                break
+            self._patch_strip(i, strip)
+        self._on_strip_value.replace_subjects(self.elements.touch_strips_raw)
+        self._tasks.add(task.loop(task.sequence(task.wait(0.05), task.run(self._refresh_capped_leds))))
         self._log("APC64 Libre : volume des strips plafonne a 0 dB")
 
-    def _watch_volumes(self):
-        if not VOLUME_CAP:
-            return
-        song = self.song
-        volumes = [t.mixer_device.volume for t in _all_tracks(song)]
-        self._on_volume_changed.replace_subjects(volumes)
+    def _patch_strip(self, i, strip):
+        original_connect = strip.connect_to
+        original_release = strip.release_parameter
+
+        def connect_to(parameter):
+            if liveobj_valid(parameter) and _is_volume(parameter):
+                original_release()
+                self._capped[i] = parameter
+                self._capped_led[i] = -1   # LED à redessiner (style, couleur, position)
+            else:
+                self._capped[i] = None
+                original_connect(parameter)
+
+        def release_parameter():
+            self._capped[i] = None
+            original_release()
+
+        strip.connect_to = connect_to
+        strip.release_parameter = release_parameter
 
     @listens_group("value")
-    def _on_strip_touch_cap(self, value, element):
-        if value:
-            self._touched.add(element)
-        else:
-            self._touched.discard(element)
-
-    @listens_group("value")
-    def _on_volume_changed(self, parameter):
-        if not self._touched or parameter.value <= ZERO_DB + 1e-6:
+    def _on_strip_value(self, value, element):
+        i = _index_of(self.elements.touch_strips_raw, element)
+        if not (0 <= i < STRIPS):
             return
-        key = id(parameter)
-        if key in self._clamp_pending:
+        parameter = self._capped[i]
+        if not liveobj_valid(parameter):
             return
-        self._clamp_pending.add(key)
+        target = max(0.0, min(1.0, value / _strip_max(element))) * ZERO_DB
+        parameter.value = max(parameter.min, min(parameter.max, target))
 
-        def clamp():
-            self._clamp_pending.discard(key)
-            if liveobj_valid(parameter) and parameter.value > ZERO_DB:
-                parameter.value = ZERO_DB
-        # Live interdit de changer un réglage pendant sa propre notification : on le fait juste après
-        self._tasks.add(task.run(clamp))
+    def _refresh_capped_leds(self):
+        for i, strip in enumerate(self.elements.touch_strips_raw):
+            if i >= STRIPS:
+                break
+            parameter = self._capped[i]
+            if not liveobj_valid(parameter):
+                continue
+            top = _strip_max(strip)
+            led = int(round(max(0.0, min(1.0, parameter.value / ZERO_DB)) * top))
+            first = self._capped_led[i] < 0
+            if not first and led == self._capped_led[i]:
+                continue
+            try:
+                ch = strip.message_channel()
+                if first:
+                    strip.send_midi((0xB0 | ch, 104, 1))   # style : barre normale
+                    strip.send_midi((0xB0 | ch, 112, _track_colour(parameter)))
+                strip.send_value(led, force=True)
+            except Exception as e:
+                self._log("APC64 Libre : LED strip {} : {}".format(i + 1, e))
+            self._capped_led[i] = led
 
     def _log(self, text):
         # journal d'Ableton (Log.txt) ; le framework v3 n'a plus log_message
@@ -322,10 +371,6 @@ class APC64Libre(_OfficialAPC64):
         self._reconnect_later()
 
     def _reconnect_later(self):
-        try:
-            self._watch_volumes()
-        except Exception:
-            pass
         if self._user_paths and self._user_mode():
             self._tasks.add(task.sequence(task.wait(0.05), task.run(lambda: self._connect_user_strips(quiet=True))))
 
@@ -352,7 +397,10 @@ class APC64Libre(_OfficialAPC64):
                 parts.append("{}:{}".format(i + 1, parameter.name))
             else:
                 strip.release_parameter()
-                strip.send_midi((0xB0, 104 + i, 0))   # LED éteinte : strip libre
+                try:
+                    strip.send_midi((0xB0 | strip.message_channel(), 104, 0))   # LED éteinte : strip libre
+                except Exception:
+                    pass
                 if entry:
                     parts.append("{}:introuvable".format(i + 1))
                     self._log("APC64 Libre : strip {} introuvable : {}".format(i + 1, entry_label(entry)))
