@@ -16,6 +16,10 @@ from APC64 import APC64 as _OfficialAPC64, get_capabilities as _official_capabil
 
 STRIPS = 8
 DATA_KEY = "apc64_libre_strips"
+# Volume plafonné : strip en haut = 0 dB au lieu de +6 dB (dans tous les modes où un strip pilote un volume).
+# Mets False pour retrouver la course d'origine jusqu'à +6 dB.
+VOLUME_CAP = True
+ZERO_DB = 0.85   # position du 0 dB sur un fader de volume d'Ableton
 
 
 def get_capabilities():
@@ -144,6 +148,11 @@ def _owner_device_name(parameter):
     return getattr(owner, "name", "")
 
 
+def _is_volume(parameter):
+    owner = parameter.canonical_parent
+    return isinstance(owner, Live.MixerDevice.MixerDevice) and parameter == owner.volume
+
+
 def make_entry(song, parameter):
     path = parameter_path(song, parameter)
     if path is None:
@@ -220,6 +229,11 @@ class APC64Libre(_OfficialAPC64):
 
     def setup(self):
         super().setup()
+        try:
+            self._setup_volume_cap()
+        except Exception as e:
+            import traceback
+            self._log("APC64 Libre : ERREUR plafond de volume : {}\n{}".format(e, traceback.format_exc()))
         # nos ajouts ne doivent jamais empêcher l'APC64 de démarrer : en cas d'erreur, script officiel seul
         try:
             self._setup_user_mode()
@@ -227,6 +241,71 @@ class APC64Libre(_OfficialAPC64):
             import traceback
             self._log("APC64 Libre : ERREUR au demarrage du mode USER : {}\n{}".format(e, traceback.format_exc()))
             self.show_message("APC64 Libre : mode USER indisponible (voir Log.txt)")
+
+    # --- volume plafonné à 0 dB ------------------------------------------------------------------
+    # Quand le script officiel branche un strip sur un volume, on le débranche et on pilote nous-mêmes :
+    # strip 0..127 -> volume 0..0 dB (même courbe qu'Ableton, juste sans les 6 dB du haut).
+    def _setup_volume_cap(self):
+        self._capped = [None] * STRIPS
+        self._capped_led = [-1] * STRIPS
+        if not VOLUME_CAP:
+            return
+        for i, strip in enumerate(self.elements.touch_strips_raw):
+            if i >= STRIPS:
+                break
+            self._patch_strip(i, strip)
+        self._on_strip_value.replace_subjects(self.elements.touch_strips_raw)
+        self._tasks.add(task.loop(task.sequence(task.wait(0.1), task.run(self._refresh_capped_leds))))
+        self._log("APC64 Libre : volume des strips plafonne a 0 dB")
+
+    def _patch_strip(self, i, strip):
+        original_connect = strip.connect_to
+        original_release = strip.release_parameter
+
+        def connect_to(parameter):
+            if liveobj_valid(parameter) and _is_volume(parameter):
+                original_release()
+                self._capped[i] = parameter
+                self._capped_led[i] = -1
+            else:
+                self._capped[i] = None
+                original_connect(parameter)
+
+        def release_parameter():
+            self._capped[i] = None
+            original_release()
+
+        strip.connect_to = connect_to
+        strip.release_parameter = release_parameter
+
+    @listens_group("value")
+    def _on_strip_value(self, value, element):
+        i = _index_of(self.elements.touch_strips_raw, element)
+        if not (0 <= i < STRIPS):
+            return
+        parameter = self._capped[i]
+        if not liveobj_valid(parameter):
+            return
+        top = float(getattr(element, "max_value", 127) or 127)
+        target = max(0.0, min(1.0, value / top)) * ZERO_DB
+        parameter.value = max(parameter.min, min(parameter.max, target))
+        self._capped_led[i] = int(round(value))
+
+    def _refresh_capped_leds(self):
+        # retour visuel : la LED du strip suit le volume (pleine à 0 dB)
+        for i, strip in enumerate(self.elements.touch_strips_raw):
+            if i >= STRIPS:
+                break
+            parameter = self._capped[i]
+            if not liveobj_valid(parameter):
+                continue
+            led = int(round(min(1.0, parameter.value / ZERO_DB) * 127))
+            if led != self._capped_led[i]:
+                self._capped_led[i] = led
+                try:
+                    strip.send_value(led, force=True)
+                except Exception:
+                    pass
 
     def _log(self, text):
         # journal d'Ableton (Log.txt) ; le framework v3 n'a plus log_message

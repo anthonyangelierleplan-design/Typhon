@@ -29,5 +29,11 @@ Utilisation
 - Les assignations sont enregistrées avec le projet Live (pistes, retours, master,
   appareils, racks, volume / pan / envois).
 
+Volume plafonné à 0 dB
+- Partout où un strip pilote un volume (mode Volume, Channel, ou une assignation USER),
+  le haut du strip = 0 dB au lieu de +6 dB. La LED du strip suit le volume.
+- Pour revenir à +6 dB : ouvre __init__.py avec le Bloc-notes, remplace
+  VOLUME_CAP = True  par  VOLUME_CAP = False, enregistre, relance Ableton.
+
 Revenir en arrière : remets « APC64 » comme surface de contrôle.
 Avec Typhon aux commandes de l'APC64 : surface de contrôle sur « Aucun ».
