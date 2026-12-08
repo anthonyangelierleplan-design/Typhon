@@ -273,6 +273,7 @@ class APC64Libre(_OfficialAPC64):
         self._capped = [None] * STRIPS
         self._capped_led = [-1] * STRIPS
         self._fine_last = [None] * STRIPS
+        self._style_burst = [0] * STRIPS
         if not VOLUME_CAP:
             return
         for i, strip in enumerate(self.elements.touch_strips_raw):
@@ -292,6 +293,7 @@ class APC64Libre(_OfficialAPC64):
                 original_release()
                 self._capped[i] = parameter
                 self._capped_led[i] = -1   # LED à redessiner (style, couleur, position)
+                self._style_burst[i] = 10   # au changement de mode, le script officiel réécrit le style juste après : on insiste ~0,5 s
             else:
                 self._capped[i] = None
                 original_connect(parameter)
@@ -362,7 +364,10 @@ class APC64Libre(_OfficialAPC64):
         self._led_tick = (getattr(self, "_led_tick", 0) + 1) % 40
         for i, strip in enumerate(self.elements.touch_strips_raw):
             if i < STRIPS:
-                self._send_capped_led(i, strip, style=self._led_tick == 0)
+                burst = self._style_burst[i] > 0
+                if burst:
+                    self._style_burst[i] -= 1
+                self._send_capped_led(i, strip, style=burst or self._led_tick == 0)
 
     def _log(self, text):
         # journal d'Ableton (Log.txt) ; le framework v3 n'a plus log_message
