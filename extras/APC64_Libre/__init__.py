@@ -290,10 +290,12 @@ class APC64Libre(_OfficialAPC64):
 
         def connect_to(parameter):
             if liveobj_valid(parameter) and _is_volume(parameter):
-                original_release()
+                # plafond posé AVANT le débranchement : le style « éteint » qu'envoie le script officiel devient « barre »
                 self._capped[i] = parameter
-                self._capped_led[i] = -1   # LED à redessiner (style, couleur, position)
-                self._style_burst[i] = 10   # au changement de mode, le script officiel réécrit le style juste après : on insiste ~0,5 s
+                original_release()
+                self._capped_led[i] = -1
+                self._send_capped_led(i, strip)   # tout de suite : style, couleur, position
+                self._style_burst[i] = 4
             else:
                 self._capped[i] = None
                 original_connect(parameter)
@@ -334,6 +336,13 @@ class APC64Libre(_OfficialAPC64):
         parameter.value = max(parameter.min, min(min(parameter.max, ZERO_DB), target))
         self._send_capped_led(i, element)
 
+    def _raw(self, strip, message):
+        # envoi direct, sans le cache d'Ableton qui saute un message identique au précédent
+        try:
+            self._send_midi(message, optimized=False)
+        except Exception:
+            strip.send_midi(message)
+
     def _send_capped_led(self, i, strip, style=False):
         parameter = self._capped[i]
         if not liveobj_valid(parameter):
@@ -346,11 +355,11 @@ class APC64Libre(_OfficialAPC64):
         try:
             ch = strip.message_channel()
             if first or style:
-                strip.send_midi((0xB0, 104 + ch, 1))   # style : barre (CC 104 + n° du strip, canal 1)
-                strip.send_midi((0xB0, 112 + ch, _track_colour(parameter)))   # couleur (CC 112 + n°)
+                self._raw(strip, (0xB0, 104 + ch, 1))   # style : barre (CC 104 + n° du strip, canal 1)
+                self._raw(strip, (0xB0, 112 + ch, _track_colour(parameter)))   # couleur (CC 112 + n°)
             if top > 127:
                 led = max(0, min(16383, led))
-                strip.send_midi((0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
+                self._raw(strip, (0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
             else:
                 strip.send_value(led, force=True)
             if first:
