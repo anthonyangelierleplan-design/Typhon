@@ -157,6 +157,8 @@ def _strip_max(element):
         top = float(top)
     except Exception:
         top = 0.0
+    if top > 127:
+        top = min(top, 16383.0)   # 14 bits : 16383 au plus (16384 déborderait en 0 = LED éteinte)
     return top if top > 0 else 16383.0
 
 
@@ -345,6 +347,7 @@ class APC64Libre(_OfficialAPC64):
                 strip.send_midi((0xB0 | ch, 104, 1))   # style : barre
                 strip.send_midi((0xB0 | ch, 112, _track_colour(parameter)))
             if top > 127:
+                led = max(0, min(16383, led))
                 strip.send_midi((0xE0 | ch, led & 0x7F, (led >> 7) & 0x7F))
             else:
                 strip.send_value(led, force=True)
