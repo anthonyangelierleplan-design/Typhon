@@ -270,6 +270,7 @@ class APC64Libre(_OfficialAPC64):
     def _setup_volume_cap(self):
         self._capped = [None] * STRIPS
         self._capped_led = [-1] * STRIPS
+        self._fine_last = [None] * STRIPS
         if not VOLUME_CAP:
             return
         for i, strip in enumerate(self.elements.touch_strips_raw):
@@ -308,8 +309,18 @@ class APC64Libre(_OfficialAPC64):
         parameter = self._capped[i]
         if not liveobj_valid(parameter):
             return
-        target = max(0.0, min(1.0, value / _strip_max(element))) * ZERO_DB
-        parameter.value = max(parameter.min, min(parameter.max, target))
+        shift = self._held(self.elements.shift_button, False)
+        if shift:
+            # SHIFT + strip = réglage fin, comme le script officiel (4 courses de strip pour tout le volume)
+            last = self._fine_last[i]
+            self._fine_last[i] = value
+            if last is None:
+                return
+            target = parameter.value + (value - last) * ZERO_DB / 65536.0
+        else:
+            self._fine_last[i] = None
+            target = max(0.0, min(1.0, value / _strip_max(element))) * ZERO_DB
+        parameter.value = max(parameter.min, min(min(parameter.max, ZERO_DB), target))
 
     def _refresh_capped_leds(self):
         for i, strip in enumerate(self.elements.touch_strips_raw):
@@ -433,6 +444,9 @@ class APC64Libre(_OfficialAPC64):
 
     @listens_group("value")
     def _on_strip_touched(self, value, element):
+        k = _index_of(self.elements.touch_elements_raw, element)
+        if 0 <= k < STRIPS and getattr(self, "_fine_last", None):
+            self._fine_last[k] = None   # nouveau toucher : le réglage fin repart d'ici
         if value == 0 or not self._user_paths or not self._user_mode():
             return
         i = _index_of(self.elements.touch_elements_raw, element)
