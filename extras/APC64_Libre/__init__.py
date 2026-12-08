@@ -148,6 +148,19 @@ def _owner_device_name(parameter):
     return getattr(owner, "name", "")
 
 
+def _strip_top(element, value):
+    """valeur maxi envoyée par le strip (7 ou 14 bits selon le firmware)"""
+    top = getattr(element, "max_value", None)
+    try:
+        top = top() if callable(top) else top
+        top = float(top)
+    except Exception:
+        top = 0.0
+    if top <= 0.0:
+        top = 16383.0 if value > 127 else 127.0
+    return top
+
+
 def _is_volume(parameter):
     owner = parameter.canonical_parent
     return isinstance(owner, Live.MixerDevice.MixerDevice) and parameter == owner.volume
@@ -286,7 +299,7 @@ class APC64Libre(_OfficialAPC64):
         parameter = self._capped[i]
         if not liveobj_valid(parameter):
             return
-        top = float(getattr(element, "max_value", 127) or 127)
+        top = _strip_top(element, value)
         target = max(0.0, min(1.0, value / top)) * ZERO_DB
         parameter.value = max(parameter.min, min(parameter.max, target))
         self._capped_led[i] = int(round(value))
@@ -299,7 +312,7 @@ class APC64Libre(_OfficialAPC64):
             parameter = self._capped[i]
             if not liveobj_valid(parameter):
                 continue
-            led = int(round(min(1.0, parameter.value / ZERO_DB) * 127))
+            led = int(round(min(1.0, parameter.value / ZERO_DB) * _strip_top(strip, 0)))
             if led != self._capped_led[i]:
                 self._capped_led[i] = led
                 try:
